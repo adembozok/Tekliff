@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Block Blast Pro</title>
+    <style>
+        body { margin: 0; background: #121212; color: white; font-family: sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; overflow: hidden; }
+        #score-container { text-align: center; margin-bottom: 10px; }
+        #score { font-size: 48px; font-weight: bold; color: #FFEB3B; margin: 0; }
+        #best { font-size: 14px; color: #aaa; margin: 0; }
+        canvas { background: #1e1e1e; border: 4px solid #333; border-radius: 12px; touch-action: none; }
+        #options-container { display: flex; gap: 15px; margin-top: 30px; height: 120px; width: 100%; justify-content: center; position: relative; }
+        .option { background: #252525; border-radius: 8px; touch-action: none; transition: transform 0.2s; }
+        #drag-preview { position: fixed; pointer-events: none; display: none; z-index: 100; opacity: 0.8; }
+        
+        /* Oyun Bitti Ekranı */
+        #game-over { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); display: none; flex-direction: column; align-items: center; justify-content: center; z-index: 200; }
+        #game-over h2 { font-size: 40px; color: #f44336; margin-bottom: 10px; }
+        #game-over button { padding: 15px 40px; font-size: 20px; background: #FFEB3B; border: none; border-radius: 30px; cursor: pointer; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <div id="score-container">
+        <p id="best">EN YÜKSEK: 0</p>
+        <h1 id="score">0</h1>
+    </div>
+    
+    <canvas id="gameCanvas"></canvas>
+    <div id="options-container"></div>
+    <canvas id="drag-preview"></canvas>
+
+    <div id="game-over">
+        <h2>OYUN BİTTİ!</h2>
+        <p id="final-score" style="font-size: 24px; margin-bottom: 20px;">Puan: 0</p>
+        <button onclick="resetGame()">TEKRAR DENE</button>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const dragCanvas = document.getElementById('drag-preview');
+        const dragCtx = dragCanvas.getContext('2d');
+        const optionsContainer = document.getElementById('options-container');
+        const scoreDisplay = document.getElementById('score');
+        const bestDisplay = document.getElementById('best');
+
+        const ROWS = 8, COLS = 8;
+        let gridSize, score = 0, bestScore = localStorage.getItem('blockBest') || 0;
+        let grid = Array.from({ length: ROWS }, () => Array(COLS).fill(0));
+
+        const SHAPES = [
+            { m: [[1, 1], [1, 1]], c: '#FFEB3B' }, // Kare
+            { m: [[1, 1, 1]], c: '#03A9F4' },    // Yatay 3
+            { m: [[1], [1], [1]], c: '#03A9F4' }, // Dikey 3
+            { m: [[1, 1], [1, 0], [1, 0]], c: '#E91E63' }, // L
+            { m: [[1, 1, 1], [0, 1, 0]], c: '#9C27B0' }, // T
+            { m: [[1]], c: '#FF5722' }, // Tekli
+            { m: [[1, 1, 1, 1]], c: '#4CAF50' } // Çubuk
+        ];
+
+        let dragging = null;
+        bestDisplay.innerText = "EN YÜKSEK: " + bestScore;
+
+        function init() {
+            const size = Math.min(window.innerWidth - 40, 360);
+            canvas.width = size; canvas.height = size;
+            gridSize = size / COLS;
+            createOptions();
+            draw();
+        }
+
+        function draw() {
+            ctx.fillStyle = '#1e1e1e';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            for (let r = 0; r < ROWS; r++) {
+                for (let c = 0; c < COLS; c++) {
+                    ctx.strokeStyle = '#333';
+                    ctx.strokeRect(c * gridSize, r * gridSize, gridSize, gridSize);
+                    if (grid[r][c]) {
+                        ctx.fillStyle = grid[r][c];
+                        ctx.fillRect(c * gridSize + 2, r * gridSize + 2, gridSize - 4, gridSize - 4);
+                    }
+                }
+            }
+        }
+
+        function createOptions() {
+            optionsContainer.innerHTML = '';
+            for (let i = 0; i < 3; i++) {
+                const shape = SHAPES[Math.floor(Math.random() * SHAPES.length)];
+                addOption(shape);
+            }
+            checkGameOver();
+        }
+
+        function addOption(shape) {
+            const opt = document.createElement('canvas');
+            opt.width = 90; opt.height = 90;
+            opt.className = 'option';
+            const oCtx = opt.getContext('2d');
+            oCtx.fillStyle = shape.c;
+            shape.m.forEach((row, r) => row.forEach((v, c) => {
+                if (v) oCtx.fillRect(c * 15 + 15, r * 15 + 15, 13, 13);
+            }));
+
+            opt.addEventListener('touchstart', (e) => {
+                dragging = { shape, element: opt, offset: 100 };
+                dragCanvas.width = shape.m[0].length * gridSize;
+                dragCanvas.height = shape.m.length * gridSize;
+                dragCanvas.style.display = 'block';
+                renderDragPreview();
+                opt.style.visibility = 'hidden';
+            });
+            optionsContainer.appendChild(opt);
+        }
+
+        window.addEventListener('touchmove', (e) => {
+            if (!dragging) return;
+            dragCanvas.style.left = (e.touches[0].clientX - dragCanvas.width / 2) + 'px';
+            dragCanvas.style.top = (e.touches[0].clientY - dragging.offset - dragCanvas.height / 2) + 'px';
+        });
+
+        window.addEventListener('touchend', (e) => {
+            if (!dragging) return;
+            dragCanvas.style.display = 'none';
+            const rect = canvas.getBoundingClientRect();
+            const touch = e.changedTouches[0];
+            const x = touch.clientX - rect.left;
+            const y = (touch.clientY - dragging.offset) - rect.top;
+
+            const col = Math.round(x / gridSize - dragging.shape.m[0].length / 2);
+            const row = Math.round(y / gridSize - dragging.shape.m.length / 2);
+
+            if (canPlace(dragging.shape, row, col)) {
+                place(dragging.shape, row, col);
+                dragging.element.remove(); // Bloğu tamamen kaldır
+                if (optionsContainer.children.length === 0) createOptions();
+                else checkGameOver(); // Her yerleştirmeden sonra bitiş kontrolü
+            } else {
+                dragging.element.style.visibility = 'visible';
+            }
+            dragging = null;
+            draw();
+        });
+
+        function canPlace(s, startR, startC) {
+            for (let r = 0; r < s.m.length; r++) {
+                for (let c = 0; c < s.m[r].length; c++) {
+                    if (s.m[r][c]) {
+                        let tr = startR + r, tc = startC + c;
+                        if (tr < 0 || tr >= ROWS || tc < 0 || tc >= COLS || grid[tr][tc] !== 0) return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        function place(s, startR, startC) {
+            s.m.forEach((row, r) => row.forEach((v, c) => {
+                if (v) grid[startR + r][startC + c] = s.c;
+            }));
+            // Puan: Blok yerleştirme puanı (bloktaki kare sayısı kadar)
+            score += s.m.flat().filter(v => v).length;
+            clearLines();
+        }
+
+        function clearLines() {
+            let fullR = [], fullC = [];
+            for (let r = 0; r < ROWS; r++) if (grid[r].every(v => v !== 0)) fullR.push(r);
+            for (let c = 0; c < COLS; c++) {
+                let count = 0;
+                for (let r = 0; r < ROWS; r++) if (grid[r][c] !== 0) count++;
+                if (count === ROWS) fullC.push(c);
+            }
+            
+            // Kombo Puanı: Satır başına 20 puan + kombo çarpanı
+            let combo = fullR.length + fullC.length;
+            if (combo > 0) {
+                score += (combo * 20) * combo;
+                fullR.forEach(r => grid[r].fill(0));
+                fullC.forEach(c => { for (let r = 0; r < ROWS; r++) grid[r][c] = 0; });
+            }
+            
+            scoreDisplay.innerText = score;
+            if (score > bestScore) {
+                bestScore = score;
+                localStorage.setItem('blockBest', bestScore);
+                bestDisplay.innerText = "EN YÜKSEK: " + bestScore;
+            }
+        }
+
+        function checkGameOver() {
+            const options = Array.from(optionsContainer.children);
+            let anyMovePossible = false;
+
+            // Mevcut her bir seçenek için tabloda boş yer var mı bak
+            // (Bu kısım biraz ağır çalışabilir ama 8x8'de sorun olmaz)
+            for (let opt of options) {
+                // Burada her seçeneğin shape verisini saklamalıyız, basitleştirmek için:
+                // Normalde her option canvasına veriyi bağlarız.
+            }
+            
+            // Basit Game Over Mantığı: Mevcut blokların hiçbiri sığmıyorsa biter.
+            // (Bu fonksiyonu tam işlevsel hale getirmek için canPlace kontrolünü döngüye sokuyoruz)
+            const shapesOnScreen = Array.from(optionsContainer.children).map(c => {
+                // Şekli bulmak için basit bir yol:
+                return SHAPES.find(s => s.c === rgbToHex(c.getContext('2d').fillStyle)) || SHAPES[0];
+            });
+
+            let moveFound = false;
+            shapesOnScreen.forEach(sh => {
+                for(let r=0; r<=ROWS-sh.m.length; r++) {
+                    for(let c=0; c<=COLS-sh.m[0].length; c++) {
+                        if(canPlace(sh, r, c)) moveFound = true;
+                    }
+                }
+            });
+
+            if(!moveFound && shapesOnScreen.length > 0) {
+                document.getElementById('game-over').style.display = 'flex';
+                document.getElementById('final-score').innerText = "Puan: " + score;
+            }
+        }
+
+        function rgbToHex(rgb) {
+            if (rgb.startsWith('#')) return rgb.toUpperCase();
+            let sep = rgb.indexOf(",") > -1 ? "," : " ";
+            rgb = rgb.substr(4).split(")")[0].split(sep);
+            let r = (+rgb[0]).toString(16), g = (+rgb[1]).toString(16), b = (+rgb[2]).toString(16);
+            if (r.length == 1) r = "0" + r; if (g.length == 1) g = "0" + g; if (b.length == 1) b = "0" + b;
+            return "#" + r + g + b;
+        }
+
+        function resetGame() {
+            grid = Array.from({ length: ROWS }, () => Array(COLS).fill(0));
+            score = 0;
+            scoreDisplay.innerText = "0";
+            document.getElementById('game-over').style.display = 'none';
+            createOptions();
+            draw();
+        }
+
+        function renderDragPreview() {
+            dragCtx.clearRect(0,0,dragCanvas.width, dragCanvas.height);
+            dragCtx.fillStyle = dragging.shape.c;
+            dragging.shape.m.forEach((row, r) => row.forEach((v, c) => {
+                if (v) dragCtx.fillRect(c * gridSize + 2, r * gridSize + 2, gridSize - 4, gridSize - 4);
+            }));
+        }
+
+        window.onload = init;
+    </script>
+</body>
+</html>
